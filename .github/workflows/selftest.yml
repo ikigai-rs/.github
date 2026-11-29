@@ -69,6 +69,21 @@ jobs:
           tree="$(cargo tree --workspace -e normal --prefix none)"
           grep '^selftest-heavy ' <<<"$tree"
 
+  # rust.yml's `conflict markers` step runs in `ci / fmt · clippy · test` on this repo, where
+  # it finds nothing; that proves only that it passes. This runs the step's own script (read
+  # out of rust.yml) on scratch repositories: one clean, with the look-alikes that must not
+  # fire, and one with a diff3 block, a bare marker, an untracked file and a binary file.
+  conflict-markers:
+    name: conflict markers fire
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: the step passes a clean repository and names each marker in a dirty one
+        shell: bash
+        run: bash .github/scripts/conflict-markers-test.sh
+
   # Every job rust.yml runs compiles a caller's lock, so its build scripts and proc macros
   # see whatever the job left lying around. The checkout's default is to leave the token
   # in .git/config; this refuses any checkout that does not say otherwise, and any grant

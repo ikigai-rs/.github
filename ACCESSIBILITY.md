@@ -25,6 +25,9 @@ not a conformance claim. Adapted from the
   its self-test (`.github/workflows/selftest.yml`): job and step names in each repository's checks
   list (for example `ci / fmt · clippy · test`), the plan step's plain lines (`feature sets: …`,
   `msrv: …`), and `::error::` annotations that GitHub shows on the run and the pull request.
+- **The conflict-marker check** (the `conflict markers` step of `rust.yml`): one plain line per
+  marker line found (`CHANGELOG.md:5: <<<<<<< HEAD`), an `::error::` annotation on each that
+  names the file and line and says to resolve the merge, and a summary sentence.
 - **The credentials check** (`.github/scripts/checkout-credentials.rb`): one summary line and an
   `::error::` line per finding.
 
@@ -55,6 +58,7 @@ workflow against `fixtures/selftest` and checks that it behaves as intended.
 |---|---|---|
 | The shared workflow behaves as intended | Pass | `selftest.yml` on main at `d7a47df`, 2026-11-03, success. Checks behavior, not how output reads. That run predates CI's move to rustc 1.100.0 (2026-11-09). |
 | Every error annotation names what is wrong | Pass | Source review of the four `::error::` lines in `.github/workflows/rust.yml` and the one in `.github/scripts/checkout-credentials.rb`. Two state the fix (add `no-default-features: true`; the package-name rule); the forbidden-package and the member-not-named errors name the problem and its consequence, not a step to take. |
+| Conflict-marker errors name the file, the line and the fix | Pass | `.github/scripts/conflict-markers-test.sh` asserts each sentence exactly; run locally on 2026-11-29 (macOS, GNU bash 3.2.57, BWK awk 20200816); `selftest.yml`'s `conflict markers fire` job runs it on ubuntu-latest for every change. |
 | Meaning not carried by color alone | Pass | Source review: the workflow writes no color of its own; `CARGO_TERM_COLOR: always` colors cargo's lines, each of which starts with its word (`error`, `warning`). |
 | Profile page: one top-level heading, link text names its destination | Pass | Source review of `profile/README.md`: one `#` heading, no "here" or "click here" link text. GitHub's rendering of the page was not checked. |
 | Job names read as words in every repository's checks list | Fail | A job GitHub skips is listed under its unexpanded name: `msrv ${{ needs.plan.outputs.msrv }}`, `features: ${{ matrix.set }}`, `clippy · test (macOS, ${{ matrix.set }})`, `clippy · test (Windows, ${{ matrix.set }})`. Seen in the checks of ikigai-rs repositories' pull requests on 2026-11-12. The names come from `.github/workflows/rust.yml`. |
@@ -102,3 +106,4 @@ comfortable sharing them. Anything security-sensitive goes through
 |---|---|
 | 2026-10-31 | First version. |
 | 2026-11-12 | "How it is tested" as a Pass / Fail / Blocked table; skipped jobs' unexpanded names recorded as a Fail. |
+| 2026-11-29 | The conflict-marker check's output, and a row for its error sentences. |

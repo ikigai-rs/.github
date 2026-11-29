@@ -27,7 +27,12 @@
 #                          test --workspace. `--workspace` always: harmless on a
 #                          single crate, and a root-package workspace is otherwise
 #                          linted at the root only.
-#   doc                    RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps.
+#                          Before the toolchain, the same job's `conflict markers` step
+#                          fails on a line that opens or closes a merge conflict block in
+#                          any tracked text file of the whole repository, naming each file
+#                          and line. No opt-out: no repository held a marker on purpose
+#                          when it landed (a fixture that needs one is built at test time).
+#   doc                   RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps.
 #                          A broken intra-doc link is a defect in a published crate.
 #                          There is no `doc: false`: a repo that cannot pass fixes its
 #                          docs, or keeps a visibly dated inline exemption that
@@ -260,6 +265,48 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # A rebase once committed conflict markers into ikigai-ui's CHANGELOG.md (PR 109,
+      # 2026-11-29) and every check passed: a marker in a `.rs` file fails to compile, but one
+      # in prose, TOML, a JSON fixture or a stylesheet merges green. So, before any toolchain:
+      # every TRACKED text file in the whole repository (repo root, not `path`; `target/` and
+      # untracked files never count, `-I` skips binaries) is searched for a line that opens or
+      # closes a conflict block. A separator (`=======`) or a diff3 base marker (`|||||||`) is
+      # reported only inside such a block, since a bare `=======` is a Markdown heading rule.
+      # selftest.yml's `conflict markers fire` job runs this script on a scratch repository.
+      - name: conflict markers
+        working-directory: .
+        run: |
+          # Escapes for workflow-command values (GitHub's toolkit rules): data, then properties.
+          esc() { local s="${1//%/%25}"; s="${s//$'\r'/%0D}"; printf '%s' "${s//$'\n'/%0A}"; }
+          esc_prop() { local s; s="$(esc "$1")"; s="${s//:/%3A}"; printf '%s' "${s//,/%2C}"; }
+          # git grep: 0 = found, 1 = none, anything else = it could not look, which must never
+          # read as clean. NUL-separated names, so no file name is split or quoted.
+          list="$(mktemp)"
+          rc=0
+          git grep -z -I -l -E '^(<<<<<<<|>>>>>>>)( |$)' -- . > "$list" || rc=$?
+          if [ "$rc" -eq 1 ]; then
+            echo "no conflict markers in tracked files"
+            exit 0
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error::git grep exited $rc, so the tracked files were not checked for conflict markers."
+            exit 1
+          fi
+          count=0
+          nfiles=0
+          while IFS= read -r -d '' f; do
+            nfiles=$((nfiles + 1))
+            while IFS=$'\t' read -r n text; do
+              count=$((count + 1))
+              echo "$f:$n: $text"
+              echo "::error file=$(esc_prop "$f"),line=$n::$(esc "$f line $n is a merge conflict marker ($text). Resolve the merge in that file and commit the result.")"
+            done < <(awk '
+              /^<<<<<<<( |\r?$)/ { open = 1; print FNR "\t" $0; next }
+              /^>>>>>>>( |\r?$)/ { open = 0; print FNR "\t" $0; next }
+              open && (/^=======\r?$/ || /^\|\|\|\|\|\|\|( |\r?$)/) { print FNR "\t" $0 }
+            ' "$f")
+          done < "$list"
+          echo "::error::Conflict markers in $nfiles tracked file(s), $count line(s), listed above. Resolve each merge and commit the result."
+          exit 1
       # ikigai-gonk's debug build with RocksDB rebuilt (oxrocksdb-sys) ran the runner out of disk:
       # "No space left on device" and a linker bus error on gonk PR 278 (ledger #2969). The
       # preinstalled SDKs below are unused by any Rust job. Opt-in, so no other repo's job changes.
