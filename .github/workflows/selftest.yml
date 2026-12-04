@@ -48,6 +48,25 @@ jobs:
       # A name and a wildcard, both matching the fixture's default-only dependency.
       no-default-features-forbid: "selftest-heavy selftest-hea*"
 
+  # release-binaries.yml, built but not published (ledger #4744): `publish: false` runs `plan`
+  # and `build` against fixtures/release, whose one binary needs the feature `extra`, so a run
+  # that drops `features` or `--locked` fails here. The grants are what GitHub requires a caller
+  # to give the called `publish` job even when it is skipped; checkout-credentials.rb allows them
+  # on exactly this shape (a job that calls release-binaries.yml).
+  release:
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/release-binaries.yml
+    with:
+      tag: selftest
+      bins: release-fixture
+      package: release-fixture
+      features: extra
+      path: fixtures/release
+      publish: false
+
   # `ci / no default features` proves the forbid list is absent from that build; it is
   # evidence only if the forbidden package IS in the default build, or the check is green
   # by vacuity (a renamed fixture crate would leave it passing forever). Not a job rust.yml

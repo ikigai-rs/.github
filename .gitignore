@@ -3,4 +3,5 @@
 # job resolves on an older cargo whose lock format may differ.
 fixtures/selftest/target/
 fixtures/selftest/Cargo.lock
+fixtures/release/target/
 .scratch/
