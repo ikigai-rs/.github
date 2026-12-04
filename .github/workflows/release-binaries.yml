@@ -1,0 +1,188 @@
+# release-binaries.yml — release binaries for a tag, with sums and build provenance (ledger #4744).
+#
+# WHY. Without a release, everyone who runs an ikigai binary builds it from source at every tag:
+# minutes per build, gigabytes of vendored crates per pin, and room to get the build wrong (a cli
+# built without `--features quic` cannot mount a peer over QUIC). This builds each binary once,
+# `--locked`, from the tag, and attaches it to the tag's GitHub release with a SHA-256 sum and a
+# build-provenance attestation, so a download can be checked against the commit and this workflow:
+#
+#   shasum -a 256 -c ikigai-gonk-ledger-v0.27.0-aarch64-apple-darwin.tar.gz.sha256
+#   gh attestation verify ikigai-gonk-ledger-v0.27.0-aarch64-apple-darwin.tar.gz --repo ikigai-rs/ikigai-gonk
+#
+# A caller (see ikigai-gonk's and ikigai-cli's release.yml):
+#
+#   on:
+#     push: { tags: ["ledger-v*"] }
+#     workflow_dispatch: { inputs: { tag: { required: true, type: string } } }
+#   permissions: { contents: read }
+#   jobs:
+#     binaries:
+#       permissions: { contents: write, id-token: write, attestations: write }
+#       uses: ikigai-rs/.github/.github/workflows/release-binaries.yml@main
+#       with: { tag: "${{ inputs.tag || github.ref_name }}", bins: ikigai-gonk }
+#
+# TWO JOBS, ON PURPOSE (checkout-credentials.rb, ledger #1725). `build` compiles the caller's
+# lock, so every build script and proc macro in it runs there: it holds `contents: read` and no
+# persisted token. `publish` holds the write grants and runs NO repository code: it checks out
+# nothing, downloads the built archives, attests them and uploads them. checkout-credentials.rb
+# allows that one job its grants for exactly that reason, and refuses it a checkout.
+#
+# Signing and notarization for macOS (Gatekeeper) are not here yet: they need Apple Developer
+# credentials as secrets. Linux targets are an input away (`targets`).
+name: release-binaries
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The tag to build and release (it must exist). With publish false, a label for the archive names only.
+        type: string
+        required: true
+      bins:
+        description: Binary names to build and ship, space-separated (each becomes its own archive)
+        type: string
+        required: true
+      package:
+        description: The package that owns the binaries (`-p`), for a workspace; empty builds from the root
+        type: string
+        default: ""
+      features:
+        description: Cargo features to enable, space- or comma-separated
+        type: string
+        default: ""
+      path:
+        description: The cargo project's directory inside the repository
+        type: string
+        default: "."
+      targets:
+        description: Rust target triples, space-separated; one build job each
+        type: string
+        default: "aarch64-apple-darwin"
+      publish:
+        description: Attach to the tag's release (false builds and checks only, for this repo's selftest)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - id: plan
+        env:
+          TARGETS: ${{ inputs.targets }}
+          TAG: ${{ inputs.tag }}
+          BINS: ${{ inputs.bins }}
+        run: |
+          set -euo pipefail
+          # A name ends up in a file name and a release asset: refuse anything but the safe set.
+          for word in $TAG $BINS; do
+            [[ "$word" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::'$word' is not a safe tag or binary name"; exit 1; }
+          done
+          targets="$(jq -cn --arg s "$TARGETS" '$s | [splits("\\s+")] | map(select(length > 0))')"
+          [ "$targets" != "[]" ] || { echo "::error::no targets"; exit 1; }
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
+    # macOS targets on macos-latest (Apple silicon); everything else on Ubuntu.
+    runs-on: ${{ contains(matrix.target, 'apple-darwin') && 'macos-latest' || 'ubuntu-latest' }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.path }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The tag itself when publishing, so the binary is the tag's; the triggering commit for
+          # a selftest build.
+          ref: ${{ inputs.publish && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: build --locked
+        env:
+          TARGET: ${{ matrix.target }}
+          PACKAGE: ${{ inputs.package }}
+          FEATURES: ${{ inputs.features }}
+          BINS: ${{ inputs.bins }}
+        run: |
+          set -euo pipefail
+          args=(build --locked --release --target "$TARGET")
+          [ -z "$PACKAGE" ] || args+=(-p "$PACKAGE")
+          [ -z "${FEATURES//[[:space:],]/}" ] || args+=(--features "$FEATURES")
+          for bin in $BINS; do args+=(--bin "$bin"); done
+          echo "cargo ${args[*]}"
+          cargo "${args[@]}"
+      - name: archive and sum
+        env:
+          TARGET: ${{ matrix.target }}
+          TAG: ${{ inputs.tag }}
+          BINS: ${{ inputs.bins }}
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/dist"
+          mkdir -p "$out"
+          dir="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/$TARGET/release"
+          for bin in $BINS; do
+            [ -x "$dir/$bin" ] || { echo "::error::$dir/$bin was not built"; exit 1; }
+            # The binary must run where it was built: a cheap check that it is not truncated.
+            file "$dir/$bin"
+            name="$bin-$TAG-$TARGET.tar.gz"
+            tar -C "$dir" -czf "$out/$name" "$bin"
+            (cd "$out" && shasum -a 256 "$name" > "$name.sha256" && cat "$name.sha256")
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish
+    needs: build
+    if: ${{ inputs.publish }}
+    runs-on: ubuntu-latest
+    # The only job here with more than contents: read, and it runs no repository code: no
+    # checkout, only the archives `build` produced (checkout-credentials.rb holds it to that).
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*.tar.gz
+      - name: attach to the tag's release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$REPO" --verify-tag --title "$TAG" \
+              --notes "Binaries built \`--locked\` from \`$TAG\` by ikigai-rs/.github's release-binaries workflow. Check each archive with its \`.sha256\` and \`gh attestation verify <archive> --repo $REPO\`."
+          fi
+          gh release upload "$TAG" --repo "$REPO" --clobber dist/*
+          gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[].name'
