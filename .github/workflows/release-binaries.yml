@@ -7,7 +7,11 @@
 # build-provenance attestation, so a download can be checked against the commit and this workflow:
 #
 #   shasum -a 256 -c ikigai-gonk-ledger-v0.27.0-aarch64-apple-darwin.tar.gz.sha256
-#   gh attestation verify ikigai-gonk-ledger-v0.27.0-aarch64-apple-darwin.tar.gz --repo ikigai-rs/ikigai-gonk
+#   gh attestation verify ikigai-gonk-ledger-v0.27.0-aarch64-apple-darwin.tar.gz --repo ikigai-rs/ikigai-gonk \
+#     --signer-workflow ikigai-rs/.github/.github/workflows/release-binaries.yml
+#
+# The signer is THIS shared workflow, not the caller, so `--repo` alone refuses the attestation
+# ("verifying with issuer sigstore.dev"); `--signer-workflow` names it.
 #
 # A caller (see ikigai-gonk's and ikigai-cli's release.yml):
 #
