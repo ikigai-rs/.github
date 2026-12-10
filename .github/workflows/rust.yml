@@ -72,6 +72,17 @@
 #                  gate. ⚠ A compile-only wasm gate cannot see a runtime panic —
 #                  `SystemTime::now()` compiles on wasm and panics when called. It
 #                  is what it is; say so rather than reading more into green.
+#   wasm-test      Job `wasm32 test`: RUNS the named integration tests on
+#                  wasm32-unknown-unknown under wasm-bindgen-test-runner (Node), so a
+#                  runtime panic such as `Instant::now()` fails here, which wasm-check
+#                  cannot see. Space-separated test target names (`--test <each>`);
+#                  scoped by `wasm-packages` when set, with `wasm-features`. The tests
+#                  use `#[wasm_bindgen_test]` with wasm-bindgen-test as a wasm32
+#                  dev-dependency. The runner is installed at EXACTLY the wasm-bindgen
+#                  version the resolved lock holds (the CLI refuses a wasm built with
+#                  another bindgen schema), and the job fails if that lock has no
+#                  wasm-bindgen, or if no test ran: a green that ran nothing is not one.
+#                  ikigai-store's Deadline panic (ledger #4851) is why it exists.
 #   macos          Job `clippy · test (macOS, default)` on macos-latest, plus one
 #                  `clippy · test (macOS, <set>)` per feature set. macOS minutes are
 #                  FREE on public repos and BILLED on private ones (ikigai-secret,
@@ -116,7 +127,7 @@
 # CHECK NAMES as a PR sees them (verdict.sh reads these by name): the caller's job
 # id, a slash, the job name here — `ci / plan`, `ci / fmt · clippy · test`,
 # `ci / doc`, `ci / msrv 1.89`, `ci / features: extra`, `ci / wasm32 lib clippy`,
-# `ci / wasm32 check`, `ci / clippy · test (macOS, default)`,
+# `ci / wasm32 check`, `ci / wasm32 test`, `ci / clippy · test (macOS, default)`,
 # `ci / clippy · test (Windows, default)`, `ci / no default features`. Keep the
 # caller's job id `ci`.
 # ⚠ A SKIPPED job's name is shown with its expression UNEVALUATED — a repo with no
@@ -159,11 +170,15 @@ on:
       wasm-packages:
         type: string
         default: ""
-        description: Packages for the wasm-lib job (space-separated); empty = --workspace
+        description: Packages for the wasm-lib and wasm-test jobs (space-separated); empty = --workspace (wasm-lib) or the default members (wasm-test)
       wasm-check:
         type: boolean
         default: false
         description: cargo check --workspace on wasm32-unknown-unknown
+      wasm-test:
+        type: string
+        default: ""
+        description: Integration test targets (space-separated) to RUN on wasm32 under wasm-bindgen-test-runner
       macos:
         type: boolean
         default: false
@@ -501,6 +516,71 @@ jobs:
           key: wasm-check
       - name: check (wasm32)
         run: cargo check --workspace --target wasm32-unknown-unknown
+
+  wasm-test:
+    name: wasm32 test
+    if: inputs.wasm-test != ''
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.path }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ inputs.path }}
+          key: wasm-test
+      # The runner must be the wasm-bindgen version the build links, exactly: read it from
+      # the lock as resolved here (a committed lock as is, else a fresh resolve), never
+      # from a pin in this file that a caller's graph can disagree with.
+      - name: wasm-bindgen version (from the resolved lock)
+        id: bindgen
+        run: |
+          [ -f Cargo.lock ] || cargo generate-lockfile
+          v="$(cargo metadata --format-version 1 --locked \
+            | python3 -c 'import json,sys; m=json.load(sys.stdin); print(" ".join(sorted({p["version"] for p in m["packages"] if p["name"]=="wasm-bindgen"})))')"
+          case "$v" in
+            "") echo "::error::No wasm-bindgen in the resolved lock, so nothing can run a wasm test: add wasm-bindgen-test as a wasm32 dev-dependency."; exit 1 ;;
+            *" "*) echo "::error::The lock holds several wasm-bindgen versions ($v); one runner cannot read all of them. Pin wasm-bindgen exactly."; exit 1 ;;
+          esac
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "wasm-bindgen $v"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ steps.bindgen.outputs.version }}
+      - name: test (wasm32)
+        env:
+          WASM_TESTS: ${{ inputs.wasm-test }}
+          WASM_PACKAGES: ${{ inputs.wasm-packages }}
+          WASM_FEATURES: ${{ inputs.wasm-features }}
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+        run: |
+          scope=()
+          for pkg in $WASM_PACKAGES; do scope+=(-p "$pkg"); done
+          feats=()
+          if [ -n "$WASM_FEATURES" ]; then
+            if [ -n "${WASM_PACKAGES// /}" ]; then
+              for pkg in $WASM_PACKAGES; do for f in $WASM_FEATURES; do feats+=(--features "$pkg/$f"); done; done
+            else
+              feats=(--features "$WASM_FEATURES")
+            fi
+          fi
+          tests=()
+          for t in $WASM_TESTS; do tests+=(--test "$t"); done
+          log="$RUNNER_TEMP/wasm-test.log"
+          cargo test "${scope[@]}" --target wasm32-unknown-unknown "${feats[@]}" "${tests[@]}" 2>&1 | tee "$log"
+          # A test file whose items are all cfg'd away, or a runner that ran nothing,
+          # reports success: refuse a run in which no test passed.
+          if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$log"; then
+            echo "::error::No wasm test ran (no 'test result: ok. N passed' with N > 0). Check the test names and that each test is #[wasm_bindgen_test]."
+            exit 1
+          fi
 
   # The build a `default-features = false` consumer links. A static name, so the
   # skipped state reads as what it is (every caller that does not ask sees

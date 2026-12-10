@@ -1,0 +1,20 @@
+# The wasm-test fixture: one crate whose integration test RUNS on wasm32 under
+# wasm-bindgen-test-runner, for rust.yml's `wasm-test` input (ledger #4851). Its own
+# workspace, apart from fixtures/selftest, because wasm-bindgen-test brings registry
+# dependencies that the selftest fixture's msrv job (1.80) should not have to resolve.
+# No `rust-version`, so the msrv job skips here.
+[package]
+name = "wasmtest-fixture"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+
+# Exact, like every wasm-bindgen pin in the org: the runner is installed at the version the
+# lock resolves, and one exact pin keeps that to one version.
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen = "=0.2.108"
+wasm-bindgen-test = "=0.3.58"

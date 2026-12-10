@@ -48,6 +48,16 @@ jobs:
       # A name and a wildcard, both matching the fixture's default-only dependency.
       no-default-features-forbid: "selftest-heavy selftest-hea*"
 
+  # The `wasm-test` input (ledger #4851) against its own fixture: a test that RUNS on wasm32
+  # under wasm-bindgen-test-runner. Apart from `ci` because the fixture's wasm-bindgen-test
+  # dependencies should not reach the selftest fixture's 1.80 msrv job. Check names here read
+  # `wasm / <job>`.
+  wasm:
+    uses: ./.github/workflows/rust.yml
+    with:
+      path: fixtures/wasmtest
+      wasm-test: wasm_smoke
+
   # release-binaries.yml, built but not published (ledger #4744): `publish: false` runs `plan`
   # and `build` against fixtures/release, whose one binary needs the feature `extra`, so a run
   # that drops `features` or `--locked` fails here. The grants are what GitHub requires a caller

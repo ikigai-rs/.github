@@ -5,3 +5,5 @@ fixtures/selftest/target/
 fixtures/selftest/Cargo.lock
 fixtures/release/target/
 .scratch/
+fixtures/wasmtest/target/
+fixtures/wasmtest/Cargo.lock
