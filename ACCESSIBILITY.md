@@ -30,6 +30,11 @@ not a conformance claim. Adapted from the
   names the file and line and says to resolve the merge, and a summary sentence.
 - **The credentials check** (`.github/scripts/checkout-credentials.rb`): one summary line and an
   `::error::` line per finding.
+- **The release workflow** (`.github/workflows/release-binaries.yml`): job and step names
+  (`sign and notarize`, `notarize`), plain lines (`sign: true; signed targets: […]`,
+  `ikigai-gonk: notarization Accepted`), and `::error::` sentences that name what is wrong and the
+  fix (each missing signing secret by name, an entitlements path outside the repository, a
+  notarization status other than Accepted).
 
 Not this repository's: the output of the tools the workflow runs (cargo, clippy, rustdoc), each
 repository's own `ACCESSIBILITY.md` and pages, and GitHub's own interface.
