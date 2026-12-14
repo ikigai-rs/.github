@@ -77,6 +77,36 @@ jobs:
       path: fixtures/release
       publish: false
 
+  # The signing path of release-binaries.yml (ledger #4983) needs the Developer ID credentials,
+  # which this repository does not hold, so its only full test is a caller's dry run. This checks
+  # the one part that needs no credential: the Developer ID G2 intermediate it fetches still has
+  # the pinned SHA-256, is the G2 Developer ID authority, and chains to the Apple root that macOS
+  # ships. On a mismatch it prints the file's hash and certificate so the pin can be reviewed.
+  developer-id-g2:
+    name: Developer ID G2 intermediate matches its pin
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: fetch, check the pin, check the chain
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -r url pin < <(ruby -ryaml -e 'e = YAML.safe_load(File.read(".github/workflows/release-binaries.yml"))["env"]; puts "#{e["DEVELOPER_ID_G2_URL"]} #{e["DEVELOPER_ID_G2_SHA256"]}"')
+          g2="$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          curl --fail --silent --show-error --location --proto '=https' --output "$g2" "$url"
+          cert="$(openssl x509 -inform DER -in "$g2" -noout -subject -issuer -dates)"
+          echo "$cert"
+          actual="$(shasum -a 256 "$g2" | cut -d' ' -f1)"
+          echo "sha256: $actual"
+          grep -Eq 'subject=.*CN ?= ?Developer ID Certification Authority' <<<"$cert" && grep -Eq 'subject=.*OU ?= ?G2' <<<"$cert" \
+            || { echo "::error::$url is not the Developer ID Certification Authority, OU G2."; exit 1; }
+          security verify-cert -c "$g2" -l -p basic
+          [ "$actual" = "$pin" ] \
+            || { echo "::error::$url has SHA-256 $actual, but release-binaries.yml pins $pin. If Apple reissued the certificate, review the subject and chain above and update DEVELOPER_ID_G2_SHA256."; exit 1; }
+          echo "the pin matches"
+
   # `ci / no default features` proves the forbid list is absent from that build; it is
   # evidence only if the forbidden package IS in the default build, or the check is green
   # by vacuity (a renamed fixture crate would leave it passing forever). Not a job rust.yml

@@ -31,8 +31,46 @@
 # nothing, downloads the built archives, attests them and uploads them. checkout-credentials.rb
 # allows that one job its grants for exactly that reason, and refuses it a checkout.
 #
-# Signing and notarization for macOS (Gatekeeper) are not here yet: they need Apple Developer
-# credentials as secrets. Linux targets are an input away (`targets`).
+# SIGNING (ledger #4983), opt-in with `sign: true`. Without it a macOS binary is only ad-hoc
+# signed, and Gatekeeper refuses one downloaded with a browser (curl and `gh release download` set
+# no quarantine flag, so they work either way). With it, each apple-darwin binary is signed with
+# the Developer ID Application certificate under the hardened runtime, with a secure timestamp,
+# and notarized, before it is archived, so the sum and the attestation cover the SIGNED binary. A
+# bare Mach-O cannot be stapled: Gatekeeper checks the notarization ticket online at first launch.
+#
+# The signing runs in its own job, `sign and notarize`, which checks out nothing but the
+# entitlements file and runs no repository code: the build job runs every build script and proc
+# macro of the caller's lock, and any process one of them leaves behind could read a keychain or
+# a key file created later in the same job. The credentials reach only that job's steps that use
+# them. The caller passes the six secrets explicitly (they are organization secrets scoped to the
+# callers, so a reusable workflow sees them only when passed):
+#
+#       uses: ikigai-rs/.github/.github/workflows/release-binaries.yml@main
+#       with: { tag: ..., bins: ikigai-gonk, sign: true }
+#       secrets:
+#         MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+#         MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+#         MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+#         NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+#         NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+#         NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+#
+# With `sign: true` and any secret empty, the run fails in `plan`, naming each missing one, before
+# anything is built: it never uploads an unsigned binary when signing was asked for. Linux targets
+# are built and archived as without `sign`. `entitlements` names a plist in the caller's repository
+# for a binary the hardened runtime would otherwise deny something (calendars, JIT); grant only
+# what the binary is shown to use.
+#
+# A DRY RUN is `publish: false`: build (the triggering commit, not the tag), sign, notarize,
+# archive and sum, then stop. The archives are the run's `dist-<target>` artifacts (seven days);
+# no attestation is made and no release is created or changed.
+#
+# Check a signed binary:
+#
+#   codesign -dv --verbose=4 ikigai-gonk     # Authority=Developer ID Application: ..., flags (runtime), Timestamp=
+#   spctl -a -vvv -t install ikigai-gonk     # accepted, source=Notarized Developer ID
+#
+# Linux targets are an input away (`targets`).
 name: release-binaries
 
 on:
@@ -63,15 +101,49 @@ on:
         type: string
         default: "aarch64-apple-darwin"
       publish:
-        description: Attach to the tag's release (false builds and checks only, for this repo's selftest)
+        description: Attach to the tag's release; false is a dry run that builds (and signs) the triggering commit and keeps the archives as run artifacts only
         type: boolean
         default: true
+      sign:
+        description: Sign apple-darwin binaries with the Developer ID certificate and notarize them (needs the six secrets below)
+        type: boolean
+        default: false
+      entitlements:
+        description: With sign, a hardened-runtime entitlements plist, as a path from the caller's repository root; empty grants none
+        type: string
+        default: ""
+    secrets:
+      MACOS_CERT_P12_BASE64:
+        description: The Developer ID Application certificate and its private key, a .p12, base64
+        required: false
+      MACOS_CERT_PASSWORD:
+        description: The .p12's password
+        required: false
+      MACOS_SIGN_IDENTITY:
+        description: "The signing identity's full name, `Developer ID Application: Name (TEAMID)`"
+        required: false
+      NOTARY_KEY_ID:
+        description: The App Store Connect API key's ID, for notarytool
+        required: false
+      NOTARY_ISSUER_ID:
+        description: The App Store Connect API key's issuer ID
+        required: false
+      NOTARY_KEY_P8_BASE64:
+        description: The App Store Connect API key, a .p8, base64
+        required: false
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  # The Developer ID G2 intermediate ("Developer ID Certification Authority", OU G2, expiring
+  # 2031-09-17) that issues the signing certificate. The runner's keychains lack it, so codesign
+  # cannot build the chain to the Apple root without it. Fetched at build time and refused unless
+  # its SHA-256 is this one; selftest.yml's `Developer ID G2 intermediate matches its pin` job
+  # checks the pin against the live file and the file's chain against macOS's Apple root.
+  DEVELOPER_ID_G2_URL: https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+  DEVELOPER_ID_G2_SHA256: PIN_PENDING
 
 jobs:
   plan:
@@ -79,12 +151,23 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       targets: ${{ steps.plan.outputs.targets }}
+      # The apple-darwin targets the `sign and notarize` job signs; `[]` when sign is false.
+      signed: ${{ steps.plan.outputs.signed }}
     steps:
       - id: plan
         env:
           TARGETS: ${{ inputs.targets }}
           TAG: ${{ inputs.tag }}
           BINS: ${{ inputs.bins }}
+          SIGN: ${{ inputs.sign }}
+          ENTITLEMENTS: ${{ inputs.entitlements }}
+          # Whether each secret is set, never its value: this job holds no credential.
+          HAS_MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
+          HAS_MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD != '' }}
+          HAS_MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY != '' }}
+          HAS_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID != '' }}
+          HAS_NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID != '' }}
+          HAS_NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 != '' }}
         run: |
           set -euo pipefail
           # A name ends up in a file name and a release asset: refuse anything but the safe set.
@@ -94,6 +177,28 @@ jobs:
           targets="$(jq -cn --arg s "$TARGETS" '$s | [splits("\\s+")] | map(select(length > 0))')"
           [ "$targets" != "[]" ] || { echo "::error::no targets"; exit 1; }
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          signed='[]'
+          if [ "$SIGN" = true ]; then
+            missing=()
+            for name in MACOS_CERT_P12_BASE64 MACOS_CERT_PASSWORD MACOS_SIGN_IDENTITY NOTARY_KEY_ID NOTARY_ISSUER_ID NOTARY_KEY_P8_BASE64; do
+              has="HAS_$name"
+              [ "${!has}" = true ] || missing+=("$name")
+            done
+            if [ "${#missing[@]}" -gt 0 ]; then
+              echo "::error::sign is true but these secrets are empty or not passed: ${missing[*]}. Pass each one under the caller's secrets:, or set sign to false."
+              exit 1
+            fi
+            if [ -n "$ENTITLEMENTS" ]; then
+              [[ "$ENTITLEMENTS" =~ ^[A-Za-z0-9._/-]+$ && "$ENTITLEMENTS" != /* && "/$ENTITLEMENTS/" != */../* ]] \
+                || { echo "::error::entitlements '$ENTITLEMENTS' is not a relative path inside the repository. Give a path from the repository root, without '..'."; exit 1; }
+            fi
+            signed="$(jq -c 'map(select(test("apple-darwin")))' <<<"$targets")"
+            [ "$signed" != "[]" ] || echo "::warning::sign is true but no target is apple-darwin, so nothing is signed."
+          elif [ -n "$ENTITLEMENTS" ]; then
+            echo "::warning::entitlements is set but sign is false, so it is not used."
+          fi
+          echo "signed=$signed" >> "$GITHUB_OUTPUT"
+          echo "sign: $SIGN; signed targets: $signed"
 
   build:
     name: build (${{ matrix.target }})
@@ -132,7 +237,10 @@ jobs:
           for bin in $BINS; do args+=(--bin "$bin"); done
           echo "cargo ${args[*]}"
           cargo "${args[@]}"
+      # A target `sign and notarize` will sign is archived THERE, after signing, so the sum and
+      # the attestation cover the signed binary; this job hands it the bare binaries instead.
       - name: archive and sum
+        if: ${{ !contains(fromJSON(needs.plan.outputs.signed), matrix.target) }}
         env:
           TARGET: ${{ matrix.target }}
           TAG: ${{ inputs.tag }}
@@ -150,6 +258,219 @@ jobs:
             tar -C "$dir" -czf "$out/$name" "$bin"
             (cd "$out" && shasum -a 256 "$name" > "$name.sha256" && cat "$name.sha256")
           done
+      - if: ${{ !contains(fromJSON(needs.plan.outputs.signed), matrix.target) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+      - name: hand the binaries to signing
+        if: ${{ contains(fromJSON(needs.plan.outputs.signed), matrix.target) }}
+        env:
+          TARGET: ${{ matrix.target }}
+          BINS: ${{ inputs.bins }}
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/unsigned"
+          mkdir -p "$out"
+          dir="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/$TARGET/release"
+          for bin in $BINS; do
+            [ -x "$dir/$bin" ] || { echo "::error::$dir/$bin was not built"; exit 1; }
+            file "$dir/$bin"
+          done
+          # A tar keeps the executable bit, which an uploaded artifact does not.
+          tar -C "$dir" -cf "$out/bins.tar" $BINS
+      - if: ${{ contains(fromJSON(needs.plan.outputs.signed), matrix.target) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-${{ matrix.target }}
+          path: unsigned/
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    name: sign and notarize
+    needs: [plan, build]
+    if: ${{ needs.plan.outputs.signed != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.signed) }}
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The entitlements plist only, read as data: this job runs no code from the repository.
+      - if: ${{ inputs.entitlements != '' }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.publish && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          persist-credentials: false
+          path: src
+          sparse-checkout: ${{ inputs.entitlements }}
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-${{ matrix.target }}
+          path: unsigned
+      - name: every signing secret is set
+        env:
+          HAS_MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
+          HAS_MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD != '' }}
+          HAS_MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY != '' }}
+          HAS_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID != '' }}
+          HAS_NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID != '' }}
+          HAS_NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 != '' }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in MACOS_CERT_P12_BASE64 MACOS_CERT_PASSWORD MACOS_SIGN_IDENTITY NOTARY_KEY_ID NOTARY_ISSUER_ID NOTARY_KEY_P8_BASE64; do
+            has="HAS_$name"
+            [ "${!has}" = true ] || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::these signing secrets are empty or not passed: ${missing[*]}. Nothing is signed or uploaded."
+            exit 1
+          fi
+          mkdir -p bins
+          tar -C bins -xf unsigned/bins.tar
+          ls -l bins
+      - name: the entitlements plist is well formed
+        if: ${{ inputs.entitlements != '' }}
+        env:
+          ENTITLEMENTS: src/${{ inputs.entitlements }}
+        run: |
+          set -euo pipefail
+          [ -f "$ENTITLEMENTS" ] || { echo "::error::the entitlements file ${ENTITLEMENTS#src/} is not in the repository at this commit."; exit 1; }
+          plutil -lint "$ENTITLEMENTS"
+          echo "entitlements granted:"
+          plutil -p "$ENTITLEMENTS"
+      - name: import the certificate into a temporary keychain
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          password="$(openssl rand -hex 32)"
+          echo "::add-mask::$password"
+          security create-keychain -p "$password" "$KEYCHAIN"
+          # Locks after six hours idle and on sleep: longer than any job.
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$password" "$KEYCHAIN"
+
+          p12="$RUNNER_TEMP/signing.p12"
+          (umask 077 && printf '%s' "$MACOS_CERT_P12_BASE64" | base64 --decode > "$p12")
+          security import "$p12" -k "$KEYCHAIN" -f pkcs12 -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$p12"
+
+          g2="$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          curl --fail --silent --show-error --location --proto '=https' --output "$g2" "$DEVELOPER_ID_G2_URL"
+          actual="$(shasum -a 256 "$g2" | cut -d' ' -f1)"
+          if [ "$actual" != "$DEVELOPER_ID_G2_SHA256" ]; then
+            echo "::error::the Developer ID G2 intermediate from $DEVELOPER_ID_G2_URL has SHA-256 $actual, not the pinned $DEVELOPER_ID_G2_SHA256. Nothing is signed. If Apple reissued it, check the new file and update DEVELOPER_ID_G2_SHA256."
+            exit 1
+          fi
+          security import "$g2" -k "$KEYCHAIN"
+
+          # Into the search list, beside the user's existing keychains, so codesign finds it.
+          existing=()
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"; line="${line%\"}"; line="${line#\"}"
+            [ -n "$line" ] && existing+=("$line")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$KEYCHAIN" "${existing[@]}"
+          # Lets codesign use the key without a prompt.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$KEYCHAIN" > /dev/null
+
+          identities="$(security find-identity -v -p codesigning "$KEYCHAIN")"
+          echo "$identities"
+          grep -qF "\"$MACOS_SIGN_IDENTITY\"" <<<"$identities" || {
+            echo "::error::MACOS_SIGN_IDENTITY is not a valid codesigning identity in the imported certificate. Check that the .p12 holds the Developer ID Application certificate with its private key, and that the name matches it exactly."
+            exit 1
+          }
+      - name: sign
+        env:
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          ENTITLEMENTS: ${{ inputs.entitlements != '' && format('src/{0}', inputs.entitlements) || '' }}
+          BINS: ${{ inputs.bins }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          args=(--force --options runtime --timestamp --keychain "$KEYCHAIN" --sign "$MACOS_SIGN_IDENTITY")
+          [ -z "$ENTITLEMENTS" ] || args+=(--entitlements "$ENTITLEMENTS")
+          for bin in $BINS; do
+            codesign "${args[@]}" "bins/$bin"
+            codesign --verify --strict --verbose=2 "bins/$bin"
+            info="$(codesign -dv --verbose=4 "bins/$bin" 2>&1)"
+            echo "$info"
+            grep -q '^CodeDirectory .*flags=0x[0-9a-f]*(.*runtime' <<<"$info" \
+              || { echo "::error::$bin was signed without the hardened runtime, which notarization requires."; exit 1; }
+            grep -q '^Timestamp=' <<<"$info" \
+              || { echo "::error::$bin carries no secure timestamp, which notarization requires."; exit 1; }
+            [ -z "$ENTITLEMENTS" ] || codesign -d --entitlements - "bins/$bin"
+          done
+      - name: notarize
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          NOTARY_KEY_P8_BASE64: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+          BINS: ${{ inputs.bins }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/notary.p8"
+          (umask 077 && printf '%s' "$NOTARY_KEY_P8_BASE64" | base64 --decode > "$key")
+          auth=(--key "$key" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID")
+          failed=()
+          for bin in $BINS; do
+            zip="$RUNNER_TEMP/$bin.zip"
+            ditto -c -k --keepParent "bins/$bin" "$zip"
+            # notarytool's exit status is not the verdict; the status field is.
+            result="$(xcrun notarytool submit "$zip" "${auth[@]}" --wait --timeout 1h --output-format json)" || true
+            echo "$result"
+            id="$(jq -r '.id // empty' <<<"$result" 2>/dev/null || true)"
+            status="$(jq -r '.status // empty' <<<"$result" 2>/dev/null || true)"
+            if [ -n "$id" ]; then
+              echo "notarytool log for $bin ($id):"
+              xcrun notarytool log "$id" "${auth[@]}" || true
+            fi
+            if [ "$status" != Accepted ]; then
+              echo "::error::notarization of $bin ended with status '${status:-none}', not Accepted. Its notarytool log is printed above."
+              failed+=("$bin")
+            else
+              echo "$bin: notarization Accepted"
+            fi
+            rm -f "$zip"
+          done
+          [ "${#failed[@]}" -eq 0 ]
+      - name: delete the keychain and the key files
+        if: ${{ always() }}
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/signing.p12" "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          echo "temporary keychain and key files removed"
+      - name: archive and sum
+        env:
+          TARGET: ${{ matrix.target }}
+          TAG: ${{ inputs.tag }}
+          BINS: ${{ inputs.bins }}
+        run: |
+          set -euo pipefail
+          # As the build job archives an unsigned target, so a signed archive differs only in
+          # its binary.
+          out="$GITHUB_WORKSPACE/dist"
+          mkdir -p "$out"
+          dir="$GITHUB_WORKSPACE/bins"
+          for bin in $BINS; do
+            [ -x "$dir/$bin" ] || { echo "::error::$dir/$bin is missing"; exit 1; }
+            file "$dir/$bin"
+            name="$bin-$TAG-$TARGET.tar.gz"
+            tar -C "$dir" -czf "$out/$name" "$bin"
+            (cd "$out" && shasum -a 256 "$name" > "$name.sha256" && cat "$name.sha256")
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.target }}
@@ -159,8 +480,10 @@ jobs:
 
   publish:
     name: publish
-    needs: build
-    if: ${{ inputs.publish }}
+    needs: [build, sign]
+    # `sign` is skipped when nothing is signed; a skipped need must not skip publishing, a failed
+    # one must.
+    if: ${{ inputs.publish && !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     # The only job here with more than contents: read, and it runs no repository code: no
     # checkout, only the archives `build` produced (checkout-credentials.rb holds it to that).
