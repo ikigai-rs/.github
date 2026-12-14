@@ -142,8 +142,11 @@ env:
   # cannot build the chain to the Apple root without it. Fetched at build time and refused unless
   # its SHA-256 is this one; selftest.yml's `Developer ID G2 intermediate matches its pin` job
   # checks the pin against the live file and the file's chain against macOS's Apple root.
+  # Pinned 2026-12-14 from that job's first run: subject CN=Developer ID Certification Authority,
+  # OU=G2, O=Apple Inc., C=US; issuer Apple Root CA; valid 2021-09-22 to 2031-09-17;
+  # `security verify-cert` on macOS 26.7.3 accepted its chain.
   DEVELOPER_ID_G2_URL: https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
-  DEVELOPER_ID_G2_SHA256: PIN_PENDING
+  DEVELOPER_ID_G2_SHA256: f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a
 
 jobs:
   plan:
