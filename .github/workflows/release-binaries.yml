@@ -377,7 +377,16 @@ jobs:
             echo "::error::the Developer ID G2 intermediate from $DEVELOPER_ID_G2_URL has SHA-256 $actual, not the pinned $DEVELOPER_ID_G2_SHA256. Nothing is signed. If Apple reissued it, check the new file and update DEVELOPER_ID_G2_SHA256."
             exit 1
           fi
-          security import "$g2" -k "$KEYCHAIN"
+          # A .p12 exported from Keychain Access can carry this intermediate already, and a
+          # second import refuses ("The specified item already exists in the keychain").
+          # Import it only when no certificate with the pinned digest is in the keychain yet.
+          # Captured first: under pipefail, grep -q closing the pipe early could fail the test.
+          held="$(security find-certificate -a -Z "$KEYCHAIN" | tr '[:upper:]' '[:lower:]' || true)"
+          if grep -qF "sha-256 hash: $DEVELOPER_ID_G2_SHA256" <<<"$held"; then
+            echo "the Developer ID G2 intermediate came with the .p12; not importing it again"
+          else
+            security import "$g2" -k "$KEYCHAIN"
+          fi
 
           # Into the search list, beside the user's existing keychains, so codesign finds it.
           existing=()
