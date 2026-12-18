@@ -63,6 +63,9 @@ jobs:
   # that drops `features` or `--locked` fails here. The grants are what GitHub requires a caller
   # to give the called `publish` job even when it is skipped; checkout-credentials.rb allows them
   # on exactly this shape (a job that calls release-binaries.yml).
+  # The targets are the ones ikigai-cli will pass (ledger #5130): darwin on macos-latest, each
+  # Linux target on its own Ubuntu 22.04 runner, where `build` also runs the binary in an
+  # ubuntu:22.04 container. Nothing is signed (no `sign`, no secrets).
   release:
     permissions:
       contents: write
@@ -75,7 +78,66 @@ jobs:
       package: release-fixture
       features: extra
       path: fixtures/release
+      targets: aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
       publish: false
+
+  # What the dry run above produced, read back from its `dist-*` artifacts: each archive matches
+  # its sum; a Linux archive holds the binary, for the right architecture, and a README.txt that
+  # names the target and glibc 2.35; the darwin archive holds the binary alone, as before.
+  release-archives:
+    name: release archives hold what they say
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: sums, contents and README
+        shell: bash
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          ls -l
+          for target in aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            name="release-fixture-selftest-$target.tar.gz"
+            sha256sum -c "$name.sha256"
+            listing="$(tar -tzf "$name" | sort | tr '\n' ' ')"
+            mkdir -p "x/$target" && tar -C "x/$target" -xzf "$name"
+            kind="$(file -b "x/$target/release-fixture")"
+            echo "$target: $listing| $kind"
+            case "$target" in
+              *-linux-gnu)
+                [ "$listing" = "README.txt release-fixture " ] || { echo "::error::$name holds '$listing', not the binary and README.txt."; exit 1; }
+                arch="${target%%-*}"; [ "$arch" = x86_64 ] && want=x86-64 || want=aarch64
+                grep -q "ELF 64-bit.*$want" <<<"$kind" || { echo "::error::$name's binary is '$kind', not an ELF for $arch."; exit 1; }
+                cat "x/$target/README.txt"
+                grep -qF "prebuilt for $target" "x/$target/README.txt" || { echo "::error::$name's README.txt does not name $target."; exit 1; }
+                grep -qF "glibc 2.35 or newer" "x/$target/README.txt" || { echo "::error::$name's README.txt does not state the glibc 2.35 floor."; exit 1; }
+                grep -qF "no Rust toolchain" "x/$target/README.txt" || { echo "::error::$name's README.txt does not say it needs no Rust toolchain."; exit 1; }
+                ;;
+              *)
+                [ "$listing" = "release-fixture " ] || { echo "::error::$name holds '$listing', not the binary alone."; exit 1; }
+                grep -q "Mach-O 64-bit.*arm64" <<<"$kind" || { echo "::error::$name's binary is '$kind', not a Mach-O for arm64."; exit 1; }
+                ;;
+            esac
+          done
+          echo "every archive matches its sum and holds what it should"
+
+  # release-binaries.yml's `plan` step, run directly on the cases the dry run above does not
+  # take: a target with no runner is refused by name, with the supported list; signing picks only
+  # apple-darwin targets (ledger #5130).
+  release-plan:
+    name: release plan assigns runners and refuses unknown targets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: the plan step's runners, floor and refusal
+        shell: bash
+        run: bash .github/scripts/release-plan-test.sh
 
   # The signing path of release-binaries.yml (ledger #4983) needs the Developer ID credentials,
   # which this repository does not hold, so its only full test is a caller's dry run. This checks
