@@ -70,7 +70,26 @@
 #   codesign -dv --verbose=4 ikigai-gonk     # Authority=Developer ID Application: ..., flags (runtime), Timestamp=
 #   spctl -a -vvv -t install ikigai-gonk     # accepted, source=Notarized Developer ID
 #
-# Linux targets are an input away (`targets`).
+# LINUX (ledger #5130), opt-in through `targets`, so a Linux user need not compile the C++ in a
+# caller's lock. Each target builds natively on its own runner; the plan step's HOSTS table is the
+# whole list, and any other target fails `plan` with the list:
+#
+#   aarch64-apple-darwin, x86_64-apple-darwin   macos-latest (Apple silicon; x86_64 cross-builds)
+#   x86_64-unknown-linux-gnu                    ubuntu-22.04
+#   aarch64-unknown-linux-gnu                   ubuntu-22.04-arm (GitHub's hosted arm64 runner)
+#
+#       with: { tag: ..., bins: ikigai, targets: aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu }
+#
+# A Linux binary links the glibc of the system it was built on, so building on Ubuntu 22.04 sets
+# its floor at glibc 2.35. Each one is run (`<bin> --version`) in an ubuntu:22.04 container before
+# it is archived, which proves the floor whatever the runner is; its archive carries a README.txt
+# that states the target and the floor, and the release notes name the floor. A darwin archive is
+# unchanged: the binary alone.
+#
+# ⚠ GitHub retires the ubuntu-22.04 and ubuntu-22.04-arm images on 2027-04-17, with brownouts
+# (jobs failed on purpose) on 2027-03-23, 03-30, 04-06 and 04-13, 14:00 UTC onward
+# (actions/runner-images#14254). Before then the Linux builds move to a newer runner, building in
+# an ubuntu:22.04 container to keep the floor, or the floor moves to 2.39 (Ubuntu 24.04).
 name: release-binaries
 
 on:
@@ -97,7 +116,7 @@ on:
         type: string
         default: "."
       targets:
-        description: Rust target triples, space-separated; one build job each
+        description: "Rust target triples, space-separated; one build job each. Supported: aarch64-apple-darwin, x86_64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu"
         type: string
         default: "aarch64-apple-darwin"
       publish:
@@ -156,6 +175,13 @@ jobs:
       targets: ${{ steps.plan.outputs.targets }}
       # The apple-darwin targets the `sign and notarize` job signs; `[]` when sign is false.
       signed: ${{ steps.plan.outputs.signed }}
+      # Each target's runner label, a JSON object keyed by target.
+      runners: ${{ steps.plan.outputs.runners }}
+      # Whether any target is Linux, and the floor the Linux runners set (always set).
+      linux: ${{ steps.plan.outputs.linux }}
+      glibc-floor: ${{ steps.plan.outputs.glibc-floor }}
+      floor-os: ${{ steps.plan.outputs.floor-os }}
+      floor-image: ${{ steps.plan.outputs.floor-image }}
     steps:
       - id: plan
         env:
@@ -179,7 +205,30 @@ jobs:
           done
           targets="$(jq -cn --arg s "$TARGETS" '$s | [splits("\\s+")] | map(select(length > 0))')"
           [ "$targets" != "[]" ] || { echo "::error::no targets"; exit 1; }
+          # Where each target builds (ledger #5130): the one list of supported targets. The Linux
+          # runners are Ubuntu 22.04, which sets the glibc floor below; change them together.
+          HOSTS="aarch64-apple-darwin=macos-latest x86_64-apple-darwin=macos-latest x86_64-unknown-linux-gnu=ubuntu-22.04 aarch64-unknown-linux-gnu=ubuntu-22.04-arm"
+          GLIBC_FLOOR=2.35
+          FLOOR_OS="Ubuntu 22.04"
+          FLOOR_IMAGE=ubuntu:22.04
+          hosts="$(jq -cn --arg h "$HOSTS" '$h | [splits(" +")] | map(select(length > 0) | split("=") | {(.[0]): .[1]}) | add')"
+          unknown="$(jq -r --argjson h "$hosts" 'map(select($h[.] == null)) | join(" ")' <<<"$targets")"
+          if [ -n "$unknown" ]; then
+            echo "::error::release-binaries has no runner for these targets: $unknown. Supported targets: $(jq -r 'keys_unsorted | join(", ")' <<<"$hosts"). Pass only those in targets."
+            exit 1
+          fi
+          runners="$(jq -c --argjson h "$hosts" 'map({(.): $h[.]}) | add' <<<"$targets")"
+          linux="$(jq -r 'any(.[]; endswith("-linux-gnu"))' <<<"$targets")"
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          {
+            echo "runners=$runners"
+            echo "linux=$linux"
+            echo "glibc-floor=$GLIBC_FLOOR"
+            echo "floor-os=$FLOOR_OS"
+            echo "floor-image=$FLOOR_IMAGE"
+          } >> "$GITHUB_OUTPUT"
+          echo "runners: $runners"
+          [ "$linux" != true ] || echo "Linux binaries: glibc $GLIBC_FLOOR or newer (built on $FLOOR_OS, run in $FLOOR_IMAGE)"
           signed='[]'
           if [ "$SIGN" = true ]; then
             missing=()
@@ -210,8 +259,9 @@ jobs:
       fail-fast: false
       matrix:
         target: ${{ fromJSON(needs.plan.outputs.targets) }}
-    # macOS targets on macos-latest (Apple silicon); everything else on Ubuntu.
-    runs-on: ${{ contains(matrix.target, 'apple-darwin') && 'macos-latest' || 'ubuntu-latest' }}
+    # The plan step's HOSTS table: macOS on macos-latest, each Linux target on its own Ubuntu
+    # 22.04 runner, native, so no cross linker.
+    runs-on: ${{ fromJSON(needs.plan.outputs.runners)[matrix.target] }}
     defaults:
       run:
         shell: bash
@@ -240,6 +290,32 @@ jobs:
           for bin in $BINS; do args+=(--bin "$bin"); done
           echo "cargo ${args[*]}"
           cargo "${args[@]}"
+      # The floor, proved: each Linux binary runs in a container of the floor's OS, on the same
+      # architecture, before it is archived. A binary that needs a newer glibc, or a library the
+      # bare image lacks, fails here instead of on a user's machine.
+      - name: runs in the glibc floor image
+        if: ${{ endsWith(matrix.target, '-linux-gnu') }}
+        env:
+          TARGET: ${{ matrix.target }}
+          BINS: ${{ inputs.bins }}
+          GLIBC_FLOOR: ${{ needs.plan.outputs.glibc-floor }}
+          FLOOR_IMAGE: ${{ needs.plan.outputs.floor-image }}
+        run: |
+          set -euo pipefail
+          dir="$(cargo metadata --no-deps --format-version 1 | jq -r .target_directory)/$TARGET/release"
+          docker pull --quiet "$FLOOR_IMAGE"
+          for bin in $BINS; do
+            [ -x "$dir/$bin" ] || { echo "::error::$dir/$bin was not built"; exit 1; }
+            # For the log only; the run below is the proof.
+            newest="$(objdump -T "$dir/$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1 || true)"
+            echo "$bin: the newest glibc symbol version it needs is ${newest:-none}; the floor is GLIBC_$GLIBC_FLOOR"
+            if ! version="$(docker run --rm --network none -v "$dir:/release:ro" "$FLOOR_IMAGE" "/release/$bin" --version)"; then
+              echo "::error::$bin --version failed in $FLOOR_IMAGE (glibc $GLIBC_FLOOR), so it would not run on the stated floor. Its output is above."
+              exit 1
+            fi
+            [ -n "$version" ] || { echo "::error::$bin --version printed nothing in $FLOOR_IMAGE (glibc $GLIBC_FLOOR); a release binary must print its version."; exit 1; }
+            echo "$bin --version in $FLOOR_IMAGE: $version"
+          done
       # A target `sign and notarize` will sign is archived THERE, after signing, so the sum and
       # the attestation cover the signed binary; this job hands it the bare binaries instead.
       - name: archive and sum
@@ -248,6 +324,9 @@ jobs:
           TARGET: ${{ matrix.target }}
           TAG: ${{ inputs.tag }}
           BINS: ${{ inputs.bins }}
+          GLIBC_FLOOR: ${{ needs.plan.outputs.glibc-floor }}
+          FLOOR_OS: ${{ needs.plan.outputs.floor-os }}
+          FLOOR_IMAGE: ${{ needs.plan.outputs.floor-image }}
         run: |
           set -euo pipefail
           out="$GITHUB_WORKSPACE/dist"
@@ -258,7 +337,30 @@ jobs:
             # The binary must run where it was built: a cheap check that it is not truncated.
             file "$dir/$bin"
             name="$bin-$TAG-$TARGET.tar.gz"
-            tar -C "$dir" -czf "$out/$name" "$bin"
+            case "$TARGET" in
+              *-linux-gnu)
+                # A Linux archive says what it needs (ledger #5130); a darwin one is the binary alone.
+                doc="$RUNNER_TEMP/readme-$bin"
+                mkdir -p "$doc"
+                {
+                  echo "$bin $TAG, prebuilt for $TARGET"
+                  echo
+                  echo "Built --locked by the ikigai-rs/.github release-binaries workflow. It runs as is:"
+                  echo "no Rust toolchain and no C or C++ compiler needed."
+                  echo
+                  echo "Needs Linux on ${TARGET%%-*} with glibc $GLIBC_FLOOR or newer. It was built on $FLOOR_OS, and"
+                  echo "\"$bin --version\" ran in a $FLOOR_IMAGE container before it was archived."
+                  echo "Ubuntu 22.04 and Debian 12 or newer qualify; \"ldd --version\" prints your glibc."
+                  echo
+                  echo "Install: install -m 755 $bin ~/.local/bin/   (or any directory on your PATH)"
+                } > "$doc/README.txt"
+                cat "$doc/README.txt"
+                tar -czf "$out/$name" -C "$dir" "$bin" -C "$doc" README.txt
+                ;;
+              *)
+                tar -C "$dir" -czf "$out/$name" "$bin"
+                ;;
+            esac
             (cd "$out" && shasum -a 256 "$name" > "$name.sha256" && cat "$name.sha256")
           done
       - if: ${{ !contains(fromJSON(needs.plan.outputs.signed), matrix.target) }}
@@ -492,7 +594,7 @@ jobs:
 
   publish:
     name: publish
-    needs: [build, sign]
+    needs: [plan, build, sign]
     # `sign` is skipped when nothing is signed; a skipped need must not skip publishing, a failed
     # one must.
     if: ${{ inputs.publish && !cancelled() && !failure() }}
@@ -517,11 +619,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           REPO: ${{ github.repository }}
+          LINUX: ${{ needs.plan.outputs.linux }}
+          GLIBC_FLOOR: ${{ needs.plan.outputs.glibc-floor }}
+          FLOOR_OS: ${{ needs.plan.outputs.floor-os }}
         run: |
           set -euo pipefail
           if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh release create "$TAG" --repo "$REPO" --verify-tag --title "$TAG" \
-              --notes "Binaries built \`--locked\` from \`$TAG\` by ikigai-rs/.github's release-binaries workflow. Check each archive with its \`.sha256\` and \`gh attestation verify <archive> --repo $REPO\`."
+            notes="Binaries built \`--locked\` from \`$TAG\` by ikigai-rs/.github's release-binaries workflow. Check each archive with its \`.sha256\` and \`gh attestation verify <archive> --repo $REPO\`."
+            # Only when a Linux target was built, so a darwin-only release's notes are unchanged.
+            [ "$LINUX" != true ] || notes+=$'\n\n'"The Linux binaries need glibc $GLIBC_FLOOR or newer (built on $FLOOR_OS) and no Rust toolchain."
+            gh release create "$TAG" --repo "$REPO" --verify-tag --title "$TAG" --notes "$notes"
           fi
           gh release upload "$TAG" --repo "$REPO" --clobber dist/*
           gh release view "$TAG" --repo "$REPO" --json assets -q '.assets[].name'
