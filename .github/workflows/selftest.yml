@@ -64,8 +64,10 @@ jobs:
   # to give the called `publish` job even when it is skipped; checkout-credentials.rb allows them
   # on exactly this shape (a job that calls release-binaries.yml).
   # The targets are the ones ikigai-cli will pass (ledger #5130): darwin on macos-latest, each
-  # Linux target on its own Ubuntu 22.04 runner, where `build` also runs the binary in an
-  # ubuntu:22.04 container. Nothing is signed (no `sign`, no secrets).
+  # Linux target on its own Ubuntu 24.04 runner (x64 and arm64) inside the manylinux_2_28 image,
+  # so checkout, the toolchain action and upload-artifact run in that container on both
+  # architectures; `build` also checks the binary's glibc symbol versions and runs it in an
+  # almalinux:8 container. Nothing is signed (no `sign`, no secrets).
   release:
     permissions:
       contents: write
@@ -83,7 +85,8 @@ jobs:
 
   # What the dry run above produced, read back from its `dist-*` artifacts: each archive matches
   # its sum; a Linux archive holds the binary, for the right architecture, and a README.txt that
-  # names the target and glibc 2.35; the darwin archive holds the binary alone, as before.
+  # names the target, glibc 2.28 and the manylinux_2_28 image; the darwin archive holds the
+  # binary alone, as before.
   release-archives:
     name: release archives hold what they say
     needs: release
@@ -114,7 +117,7 @@ jobs:
                 grep -q "ELF 64-bit.*$want" <<<"$kind" || { echo "::error::$name's binary is '$kind', not an ELF for $arch."; exit 1; }
                 cat "x/$target/README.txt"
                 grep -qF "prebuilt for $target" "x/$target/README.txt" || { echo "::error::$name's README.txt does not name $target."; exit 1; }
-                grep -qF "glibc 2.35 or newer" "x/$target/README.txt" || { echo "::error::$name's README.txt does not state the glibc 2.35 floor."; exit 1; }
+                grep -qF "glibc 2.28 or newer (built in the manylinux_2_28 image, AlmaLinux 8)" "x/$target/README.txt" || { echo "::error::$name's README.txt does not state the glibc 2.28 floor and the manylinux_2_28 image."; exit 1; }
                 grep -qF "no Rust toolchain" "x/$target/README.txt" || { echo "::error::$name's README.txt does not say it needs no Rust toolchain."; exit 1; }
                 ;;
               *)
