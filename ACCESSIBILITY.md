@@ -34,7 +34,15 @@ not a conformance claim. Adapted from the
   (`sign and notarize`, `notarize`), plain lines (`sign: true; signed targets: […]`,
   `ikigai-gonk: notarization Accepted`), and `::error::` sentences that name what is wrong and the
   fix (each missing signing secret by name, an entitlements path outside the repository, a
-  notarization status other than Accepted).
+  notarization status other than Accepted, a target with no runner, with the supported list).
+  For Linux targets it also writes a `README.txt` into each archive (the target, the glibc floor
+  and where it was built, "glibc 2.28 or newer (built in the manylinux_2_28 image, AlmaLinux 8)",
+  that no Rust toolchain or C/C++ compiler is needed, which distributions qualify, how to install),
+  plain floor lines in the log (`Linux binaries: glibc 2.28 or newer (built in the manylinux_2_28
+  image, AlmaLinux 8, run in almalinux:8)`, the newest `GLIBC_` and `GLIBCXX_` symbol versions
+  each binary needs), an `::error::` sentence naming any glibc symbol version above the floor, and
+  one sentence in the release notes: "The Linux binaries need glibc 2.28 or newer (built in the
+  manylinux_2_28 image, AlmaLinux 8) and no Rust toolchain or C/C++ compiler."
 
 Not this repository's: the output of the tools the workflow runs (cargo, clippy, rustdoc), each
 repository's own `ACCESSIBILITY.md` and pages, and GitHub's own interface.
@@ -64,6 +72,8 @@ workflow against `fixtures/selftest` and checks that it behaves as intended.
 | The shared workflow behaves as intended | Pass | `selftest.yml` on main at `d7a47df`, 2026-11-03, success. Checks behavior, not how output reads. That run predates CI's move to rustc 1.100.0 (2026-11-09). |
 | Every error annotation names what is wrong | Pass | Source review of the four `::error::` lines in `.github/workflows/rust.yml` and the one in `.github/scripts/checkout-credentials.rb`. Two state the fix (add `no-default-features: true`; the package-name rule); the forbidden-package and the member-not-named errors name the problem and its consequence, not a step to take. |
 | Conflict-marker errors name the file, the line and the fix | Pass | `.github/scripts/conflict-markers-test.sh` asserts each sentence exactly; run locally on 2026-11-29 (macOS, GNU bash 3.2.57, BWK awk 20200816); `selftest.yml`'s `conflict markers fire` job runs it on ubuntu-latest for every change. |
+| Release plan errors name the target and the supported list | Pass | `.github/scripts/release-plan-test.sh` asserts the unknown-target sentence exactly; run locally on 2026-12-18 (macOS, GNU bash 3.2.57, jq 1.7.1); `selftest.yml`'s `release plan assigns runners and refuses unknown targets` job runs it on ubuntu-latest for every change. |
+| A Linux archive's README.txt names the target, the glibc floor and the toolchain | Pass | `selftest.yml`'s `release archives hold what they say` job reads each dry-run archive's README.txt and checks the three statements (the floor as "glibc 2.28 or newer (built in the manylinux_2_28 image, AlmaLinux 8)"). Checks content, not how it reads. |
 | Meaning not carried by color alone | Pass | Source review: the workflow writes no color of its own; `CARGO_TERM_COLOR: always` colors cargo's lines, each of which starts with its word (`error`, `warning`). |
 | Profile page: one top-level heading, link text names its destination | Pass | Source review of `profile/README.md`: one `#` heading, no "here" or "click here" link text. GitHub's rendering of the page was not checked. |
 | Job names read as words in every repository's checks list | Fail | A job GitHub skips is listed under its unexpanded name: `msrv ${{ needs.plan.outputs.msrv }}`, `features: ${{ matrix.set }}`, `clippy · test (macOS, ${{ matrix.set }})`, `clippy · test (Windows, ${{ matrix.set }})`. Seen in the checks of ikigai-rs repositories' pull requests on 2026-11-12. The names come from `.github/workflows/rust.yml`. |
@@ -112,3 +122,5 @@ comfortable sharing them. Anything security-sensitive goes through
 | 2026-10-31 | First version. |
 | 2026-11-12 | "How it is tested" as a Pass / Fail / Blocked table; skipped jobs' unexpanded names recorded as a Fail. |
 | 2026-11-29 | The conflict-marker check's output, and a row for its error sentences. |
+| 2026-12-18 | The release workflow's Linux output: each archive's README.txt, the floor lines, the release-notes sentence, the unknown-target error. |
+| 2026-12-19 | The Linux floor is glibc 2.28 (built in the manylinux_2_28 image): the README.txt, floor lines and release-notes sentence say so; the symbol-version lines and their error. |
