@@ -43,6 +43,12 @@ not a conformance claim. Adapted from the
   each binary needs), an `::error::` sentence naming any glibc symbol version above the floor, and
   one sentence in the release notes: "The Linux binaries need glibc 2.28 or newer (built in the
   manylinux_2_28 image, AlmaLinux 8) and no Rust toolchain or C/C++ compiler."
+  With `linux-packages`, each Linux build job writes `linux-packages: <name> is <version>` per
+  package and `linux-packages: installed in <n> s`, or `linux-packages: none requested; nothing
+  installed`; an `::error::` sentence for a name that is not a package name, with the fix
+  (`linux-packages: "<name>" is not a package name. Give dnf package names, separated by
+  spaces.`), or that no installed package provides; and the plan writes one `::notice::` when it
+  is set but no target is Linux.
 
 Not this repository's: the output of the tools the workflow runs (cargo, clippy, rustdoc), each
 repository's own `ACCESSIBILITY.md` and pages, and GitHub's own interface.
@@ -73,6 +79,7 @@ workflow against `fixtures/selftest` and checks that it behaves as intended.
 | Every error annotation names what is wrong | Pass | Source review of the four `::error::` lines in `.github/workflows/rust.yml` and the one in `.github/scripts/checkout-credentials.rb`. Two state the fix (add `no-default-features: true`; the package-name rule); the forbidden-package and the member-not-named errors name the problem and its consequence, not a step to take. |
 | Conflict-marker errors name the file, the line and the fix | Pass | `.github/scripts/conflict-markers-test.sh` asserts each sentence exactly; run locally on 2026-11-29 (macOS, GNU bash 3.2.57, BWK awk 20200816); `selftest.yml`'s `conflict markers fire` job runs it on ubuntu-latest for every change. |
 | Release plan errors name the target and the supported list | Pass | `.github/scripts/release-plan-test.sh` asserts the unknown-target sentence exactly; run locally on 2026-12-18 (macOS, GNU bash 3.2.57, jq 1.7.1); `selftest.yml`'s `release plan assigns runners and refuses unknown targets` job runs it on ubuntu-latest for every change. |
+| linux-packages errors and notice name the input, the value and the fix | Pass | `.github/scripts/release-packages-test.sh` asserts each `::error::` sentence exactly, and `.github/scripts/release-plan-test.sh` the `::notice::`; run locally on 2026-12-19 (macOS, GNU bash 3.2.57, ruby 2.6); `selftest.yml`'s `release plan assigns runners and refuses unknown targets` job runs both on ubuntu-latest for every change. Checks content, not how it reads. |
 | A Linux archive's README.txt names the target, the glibc floor and the toolchain | Pass | `selftest.yml`'s `release archives hold what they say` job reads each dry-run archive's README.txt and checks the three statements (the floor as "glibc 2.28 or newer (built in the manylinux_2_28 image, AlmaLinux 8)"). Checks content, not how it reads. |
 | Meaning not carried by color alone | Pass | Source review: the workflow writes no color of its own; `CARGO_TERM_COLOR: always` colors cargo's lines, each of which starts with its word (`error`, `warning`). |
 | Profile page: one top-level heading, link text names its destination | Pass | Source review of `profile/README.md`: one `#` heading, no "here" or "click here" link text. GitHub's rendering of the page was not checked. |

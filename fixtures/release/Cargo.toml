@@ -1,7 +1,9 @@
 # The release-binaries selftest fixture (ledger #4744): one package, no dependencies, and a
 # committed Cargo.lock, because release-binaries.yml builds `--locked` and refuses without one
 # (fixtures/selftest deliberately has no lock; see .gitignore). Its one binary needs the
-# feature `extra`, so a run that drops the `features` input fails to build it.
+# feature `extra`, so a run that drops the `features` input fails to build it. For a Linux target
+# its build.rs needs the package selftest.yml passes in `linux-packages` (ledger #5145), so a run
+# that drops that input fails too.
 [package]
 name = "release-fixture"
 version = "0.1.0"

@@ -96,6 +96,20 @@
 # almalinux:8 check image in the `runs in almalinux:8` step. The floor now follows the
 # manylinux_2_28 image, which follows AlmaLinux 8 (end of life 2029); the runner labels carry no
 # floor of their own, so the ubuntu-22.04 retirement (2027-04-17) no longer touches this workflow.
+#
+# SYSTEM PACKAGES for the Linux build (ledger #5145), opt-in through `linux-packages`: dnf package
+# names, space-separated, that each Linux build job installs in its manylinux_2_28 container
+# before `cargo build`. A crate that runs bindgen (RocksDB, through oxigraph's `rocksdb` feature)
+# needs libclang, which the image lacks:
+#
+#       with: { tag: ..., bins: ikigai, targets: ..., linux-packages: clang-devel }
+#
+# Each name must match `^[A-Za-z0-9][A-Za-z0-9._+-]*$` (so no option, path, glob or shell text
+# reaches dnf), or the job fails before anything is installed; the installed version of each is
+# logged. Empty, the default, installs nothing. Darwin jobs ignore it, and a run with no Linux
+# target says so in one notice. The packages are for the BUILD only: the `runs in almalinux:8`
+# check runs the binary in a bare almalinux:8 without them, which proves the binary needs none of
+# them at run time.
 name: release-binaries
 
 on:
@@ -125,6 +139,10 @@ on:
         description: "Rust target triples, space-separated; one build job each. Supported: aarch64-apple-darwin, x86_64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu"
         type: string
         default: "aarch64-apple-darwin"
+      linux-packages:
+        description: dnf package names, space-separated, installed in each Linux build job's container before the build (for example clang-devel, for bindgen); darwin jobs ignore it; empty installs nothing
+        type: string
+        default: ""
       publish:
         description: Attach to the tag's release; false is a dry run that builds (and signs) the triggering commit and keeps the archives as run artifacts only
         type: boolean
@@ -198,6 +216,7 @@ jobs:
           BINS: ${{ inputs.bins }}
           SIGN: ${{ inputs.sign }}
           ENTITLEMENTS: ${{ inputs.entitlements }}
+          LINUX_PACKAGES: ${{ inputs.linux-packages }}
           # Whether each secret is set, never its value: this job holds no credential.
           HAS_MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
           HAS_MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD != '' }}
@@ -249,6 +268,9 @@ jobs:
           if [ "$linux" = true ]; then
             echo "containers: $containers"
             echo "Linux binaries: glibc $GLIBC_FLOOR or newer (built in $FLOOR_OS, run in $FLOOR_IMAGE)"
+          elif [ -n "${LINUX_PACKAGES//[[:space:]]/}" ]; then
+            # Only Linux build jobs install packages; never a reason to fail a darwin-only run.
+            echo "::notice::linux-packages is set but no target is Linux, so nothing is installed and it is ignored."
           fi
           signed='[]'
           if [ "$SIGN" = true ]; then
@@ -301,6 +323,42 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      # The caller's `linux-packages` (ledger #5145), for the build only: the almalinux:8 run
+      # below has none of them. Every name is checked before dnf runs, and each reaches dnf as its
+      # own argument; globbing is off, so `*` stays a character and is refused.
+      - name: install linux-packages
+        if: ${{ endsWith(matrix.target, '-linux-gnu') }}
+        env:
+          LINUX_PACKAGES: ${{ inputs.linux-packages }}
+        run: |
+          set -euo pipefail
+          set -f
+          names=($LINUX_PACKAGES)
+          set +f
+          if [ "${#names[@]}" -eq 0 ]; then
+            echo "linux-packages: none requested; nothing installed"
+            exit 0
+          fi
+          bad=0
+          for name in "${names[@]}"; do
+            if ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; then
+              echo "::error::linux-packages: \"$name\" is not a package name. Give dnf package names, separated by spaces."
+              bad=1
+            fi
+          done
+          [ "$bad" -eq 0 ] || exit 1
+          echo "dnf install -y ${names[*]}"
+          start="$(date +%s)"
+          dnf install -y "${names[@]}"
+          echo "linux-packages: installed in $(( $(date +%s) - start )) s"
+          # --whatprovides, so a name dnf resolved as a capability (python3, say) is found too.
+          for name in "${names[@]}"; do
+            if ! version="$(rpm -q --whatprovides "$name")"; then
+              echo "::error::linux-packages: dnf finished, but no installed package provides \"$name\"."
+              exit 1
+            fi
+            echo "linux-packages: $name is $version"
+          done
       - name: build --locked
         env:
           TARGET: ${{ matrix.target }}
