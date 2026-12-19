@@ -24,12 +24,14 @@ ruby -ryaml -e '
 fail() { echo "FAIL: $*"; echo "--- output"; cat "$tmp/out"; echo "--- GITHUB_OUTPUT"; cat "$tmp/gh-out"; exit 1; }
 
 # run_plan TARGETS [SIGN]: the step with every signing secret reported as set, as a caller that
-# passes all six would see it. Its exit status is the step's.
+# passes all six would see it, and `linux-packages` from $PKGS (empty by default). Its exit status
+# is the step's.
 run_plan() {
   : > "$tmp/gh-out"
   local has=false
   [ "${2:-false}" = true ] && has=true
   env TARGETS="$1" TAG=selftest BINS=release-fixture SIGN="${2:-false}" ENTITLEMENTS= \
+    LINUX_PACKAGES="${PKGS:-}" \
     GITHUB_OUTPUT="$tmp/gh-out" \
     HAS_MACOS_CERT_P12_BASE64=$has HAS_MACOS_CERT_PASSWORD=$has HAS_MACOS_SIGN_IDENTITY=$has \
     HAS_NOTARY_KEY_ID=$has HAS_NOTARY_ISSUER_ID=$has HAS_NOTARY_KEY_P8_BASE64=$has \
@@ -78,6 +80,17 @@ floor_uses="$(ruby -ryaml -e '
 ' "$workflow")"
 [[ "$floor_uses" =~ ^docker://almalinux@sha256:[0-9a-f]{64}$ ]] \
   || fail "the almalinux:8 step uses '$floor_uses', not docker://almalinux pinned by digest"
+
+# linux-packages (ledger #5145): with no Linux target it is ignored, in one notice, and never
+# fails the plan; with a Linux target, or empty, the plan says nothing about it.
+notice="::notice::linux-packages is set but no target is Linux, so nothing is installed and it is ignored."
+PKGS="clang-devel" run_plan "aarch64-apple-darwin" || fail "linux-packages failed a darwin-only plan"
+[ "$(grep -cxF "$notice" "$tmp/out")" = 1 ] || fail "darwin-only with linux-packages: not exactly one notice"
+expect runners '{"aarch64-apple-darwin":"macos-latest"}' "darwin-only with linux-packages"
+PKGS="clang-devel" run_plan "aarch64-apple-darwin x86_64-unknown-linux-gnu" || fail "linux-packages failed a Linux plan"
+if grep -q 'linux-packages' "$tmp/out"; then fail "a Linux plan with linux-packages printed a notice"; fi
+PKGS="  " run_plan "aarch64-apple-darwin" || fail "blank linux-packages failed a darwin-only plan"
+if grep -q 'linux-packages' "$tmp/out"; then fail "darwin-only with blank linux-packages printed a notice"; fi
 
 # x86_64-apple-darwin cross-builds on Apple silicon, as before.
 run_plan "x86_64-apple-darwin" || fail "x86_64-apple-darwin was refused"
