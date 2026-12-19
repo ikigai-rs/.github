@@ -1,10 +1,14 @@
 //! For a Linux target, the build needs the package selftest.yml passes in `linux-packages`
 //! (ledger #5145), so a run that drops that input, or a workflow that stops installing it before
 //! the build, fails to build the fixture, as dropping `features` does. The binary itself links
-//! nothing from it: the almalinux:8 run, which has no such package, proves that.
+//! nothing from it: the almalinux:8 run, which has no such package, proves that. `tree` and not
+//! `clang-devel`, the package a bindgen caller needs: clang-devel worked on both runners but took
+//! 68 s to install on x86_64 (39 s on aarch64), and `tree` is small and absent from the image.
+//! Never `jq`: the build job avoids it because the image lacks it, and installing it here would
+//! hide a step that came to need it.
 use std::process::Command;
 
-const PACKAGE: &str = "clang-devel";
+const PACKAGE: &str = "tree";
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");

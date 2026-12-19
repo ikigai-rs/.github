@@ -68,9 +68,9 @@ jobs:
   # so checkout, the toolchain action and upload-artifact run in that container on both
   # architectures; `build` also checks the binary's glibc symbol versions and runs it in an
   # almalinux:8 container. Nothing is signed (no `sign`, no secrets). `linux-packages` installs
-  # clang-devel (what a bindgen caller such as ikigai-cli with RocksDB needs, ledger #5145) in
-  # each Linux build container; the fixture's build.rs fails a Linux build without it, and the
-  # darwin job ignores it.
+  # `tree` in each Linux build container (ledger #5145); the fixture's build.rs fails a Linux
+  # build without it, and the darwin job ignores it. Not clang-devel, which a bindgen caller
+  # needs: it worked here but took over a minute to install on x86_64 (fixtures/release/build.rs).
   release:
     permissions:
       contents: write
@@ -84,7 +84,7 @@ jobs:
       features: extra
       path: fixtures/release
       targets: aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
-      linux-packages: clang-devel
+      linux-packages: tree
       publish: false
 
   # What the dry run above produced, read back from its `dist-*` artifacts: each archive matches
