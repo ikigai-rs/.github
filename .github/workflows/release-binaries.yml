@@ -216,9 +216,10 @@ jobs:
           # Where each target builds (ledger #5130): the one list of supported targets, as
           # target=runner or target=runner=job-container-image. The Linux image is manylinux_2_28
           # (AlmaLinux 8), which sets the glibc floor below; change them together. Each image is
-          # pinned by digest, read 2026-12-19 from quay.io for the tag `latest`:
-          #   quay.io/pypa/manylinux_2_28_x86_64:latest   sha256:70ef1f19…
-          #   quay.io/pypa/manylinux_2_28_aarch64:latest  sha256:1f465d74…
+          # pinned by digest, read 2026-12-19 from quay.io, where the dated tag `2026.12.19-1`
+          # (then also `latest`) carries it on both architectures:
+          #   quay.io/pypa/manylinux_2_28_x86_64:2026.12.19-1   sha256:70ef1f19…
+          #   quay.io/pypa/manylinux_2_28_aarch64:2026.12.19-1  sha256:1f465d74…
           HOSTS="aarch64-apple-darwin=macos-latest x86_64-apple-darwin=macos-latest"
           HOSTS+=" x86_64-unknown-linux-gnu=ubuntu-24.04=quay.io/pypa/manylinux_2_28_x86_64@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7"
           HOSTS+=" aarch64-unknown-linux-gnu=ubuntu-24.04-arm=quay.io/pypa/manylinux_2_28_aarch64@sha256:1f465d74b21124b939ef162897c89b92d97d287e3e82480618edd5a9ae5126a6"

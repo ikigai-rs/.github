@@ -141,6 +141,11 @@ jobs:
       - name: the plan step's runners, floor and refusal
         shell: bash
         run: bash .github/scripts/release-plan-test.sh
+      # The build job's glibc symbol check, with a stub objdump: the fixture needs exactly the
+      # floor, so only this takes the step's failing branch.
+      - name: the glibc floor check passes and refuses
+        shell: bash
+        run: bash .github/scripts/release-floor-test.sh
 
   # The signing path of release-binaries.yml (ledger #4983) needs the Developer ID credentials,
   # which this repository does not hold, so its only full test is a caller's dry run. This checks
