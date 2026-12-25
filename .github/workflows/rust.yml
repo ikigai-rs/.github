@@ -219,6 +219,35 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # TEMPORARY (ledger #5259), and it does nothing once a newer oxsdatatypes is resolved.
+  # oxsdatatypes 0.2.5 does not compile on wasm32 with wasm-bindgen 0.2.131 or later: one
+  # `.into()` became ambiguous (oxigraph/oxigraph issue 2153). The wasm32 jobs run this first, to
+  # compile a copy with that one line made explicit, outside the checkout. A committed lock is
+  # left alone. It is one script in `env` because checkout-credentials.rb refuses YAML aliases.
+  # Delete it and the four steps that run it when an oxsdatatypes after 0.2.5 is on crates.io.
+  REPAIR_OXSDATATYPES: |
+    set -euo pipefail
+    if git ls-files --error-unmatch Cargo.lock >/dev/null 2>&1; then
+      echo "Cargo.lock is committed and used as it is."; exit 0
+    fi
+    folder() {
+      cargo metadata --format-version 1 | python3 -c 'import json,os,sys; print(next((os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"]=="oxsdatatypes" and p["version"]=="0.2.5"), ""))'
+    }
+    from="$(folder)"
+    if [ -z "$from" ]; then echo "oxsdatatypes 0.2.5 is not used."; exit 0; fi
+    to="$RUNNER_TEMP/oxsdatatypes"
+    cp -R "$from" "$to"
+    old='da > days_in_month(Some(yr), mo).into()'
+    new='da > i64::from(days_in_month(Some(yr), mo))'
+    if [ "$(grep -cF "$old" "$to/src/date_time.rs")" != 1 ]; then
+      echo "::error::oxsdatatypes 0.2.5 does not hold the line this step repairs."; exit 1
+    fi
+    python3 -c 'import sys; p,old,new=sys.argv[1:]; s=open(p).read(); open(p,"w").write(s.replace(old,new))' "$to/src/date_time.rs" "$old" "$new"
+    printf '\n[patch.crates-io]\noxsdatatypes = { path = "%s" }\n' "$to" >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+    if [ "$(folder)" != "$to" ]; then
+      echo "::error::cargo does not use the repaired oxsdatatypes."; exit 1
+    fi
+    echo "::warning::oxsdatatypes 0.2.5 is compiled with one line repaired (oxigraph/oxigraph issue 2153). Without that, a fresh wasm32 build of this crate fails today."
 
 jobs:
   # Turns the inputs and the manifest into the matrix the jobs below consume:
@@ -469,6 +498,8 @@ jobs:
         with:
           workspaces: ${{ inputs.path }}
           key: wasm-lib
+      - name: repair oxsdatatypes 0.2.5 (temporary)
+        run: bash -c "$REPAIR_OXSDATATYPES"
       - name: clippy (wasm32 lib)
         # `wasm-packages` narrows the lint to the members that HAVE a wasm face; the
         # default is the whole workspace. Expanded in bash so a list of names becomes
@@ -514,6 +545,8 @@ jobs:
         with:
           workspaces: ${{ inputs.path }}
           key: wasm-check
+      - name: repair oxsdatatypes 0.2.5 (temporary)
+        run: bash -c "$REPAIR_OXSDATATYPES"
       - name: check (wasm32)
         run: cargo check --workspace --target wasm32-unknown-unknown
 
@@ -536,6 +569,8 @@ jobs:
         with:
           workspaces: ${{ inputs.path }}
           key: wasm-test
+      - name: repair oxsdatatypes 0.2.5 (temporary)
+        run: bash -c "$REPAIR_OXSDATATYPES"
       # The runner must be the wasm-bindgen version the build links, exactly: read it from
       # the lock as resolved here (a committed lock as is, else a fresh resolve), never
       # from a pin in this file that a caller's graph can disagree with.
@@ -619,6 +654,9 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --workspace --no-deps --no-default-features
+      - name: repair oxsdatatypes 0.2.5 (temporary)
+        if: inputs.wasm-lib
+        run: bash -c "$REPAIR_OXSDATATYPES"
       - name: wasm32 lib clippy (no default features)
         if: inputs.wasm-lib
         env:
