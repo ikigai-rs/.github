@@ -60,10 +60,18 @@
 #                  unconditional job, or the caller has not listed its feature. A bare
 #                  feature name applies to every member that declares it (cargo errors
 #                  only when NONE does); use `crate/feature` to target one member.
+#                  ⚠ Not for a member that dev-depends on itself: clippy and test still
+#                  turn the feature on there, but doc silently leaves it off (the
+#                  `wasm-features` note says why). Use the bare name for that member.
 #   wasm-lib       Job `wasm32 lib clippy`: clippy --workspace --lib on
 #                  wasm32-unknown-unknown. The module crates' gate.
 #   wasm-features  Features for the wasm-lib job only (jsonld and xslt lint their
-#                  wasm face under `--features module`).
+#                  wasm face under `--features module`). Bare names. With
+#                  `wasm-packages`, every named package must declare every one, and the
+#                  job fails unless cargo turns each on. It used to pass
+#                  `package/feature`, which cargo drops without a word for a package that
+#                  dev-depends on itself: ikigai-core's `declare` went unlinted on wasm32
+#                  from 2026-11-20 while the job stayed green (ledger #4908).
 #   wasm-packages  Space-separated package names for the wasm-lib job; when set the
 #                  job lints `-p <each>` instead of `--workspace` (a workspace with ONE
 #                  wasm face beside native-only members — ikigai-tutorial's book-wasm
@@ -514,14 +522,24 @@ jobs:
             for pkg in $WASM_PACKAGES; do scope+=(-p "$pkg"); done
           fi
           feats=()
-          if [ -n "$WASM_FEATURES" ]; then
+          if [ -n "${WASM_FEATURES//[[:space:]]/}" ]; then
+            # The bare name, never `package/feature`: when a package dev-depends on itself, cargo
+            # reads `package/feature` as a feature of that DEV-dependency, which a --lib build
+            # leaves out, so the feature stays off and cargo says nothing (ledger #4908).
+            feats=(--features "$WASM_FEATURES")
+            # Then ask cargo which features each named package gets, and refuse a missing one: a
+            # feature that is off means the code behind it was not compiled.
             if [ -n "${WASM_PACKAGES// /}" ]; then
-              # A feature named for a `-p` member from a virtual workspace root must be
-              # spelled `package/feature`, or cargo refuses ("cannot specify features
-              # for packages outside of workspace").
-              for pkg in $WASM_PACKAGES; do for f in $WASM_FEATURES; do feats+=(--features "$pkg/$f"); done; done
-            else
-              feats=(--features "$WASM_FEATURES")
+              tree="$(cargo tree "${scope[@]}" "${feats[@]}" --target wasm32-unknown-unknown -e normal --depth 0 --prefix none -f '{p}|{f}')"
+              for pkg in $WASM_PACKAGES; do
+                on="$(sed -n "s/^$pkg v.*|//p" <<<"$tree")"
+                for f in ${WASM_FEATURES//,/ }; do
+                  if [[ ",$on," != *",$f,"* ]]; then
+                    echo "::error::wasm-features: \`$f\` is not on in $pkg (on: ${on:-none}), so the code behind it would not be linted. Name a feature that $pkg declares, without a package prefix."
+                    exit 1
+                  fi
+                done
+              done
             fi
           fi
           cargo clippy "${scope[@]}" --lib --target wasm32-unknown-unknown "${feats[@]}" -- -D warnings

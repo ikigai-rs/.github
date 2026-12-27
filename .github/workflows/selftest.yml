@@ -222,6 +222,26 @@ jobs:
         shell: bash
         run: bash .github/scripts/conflict-markers-test.sh
 
+  # `ci / wasm32 lib clippy` passes on the fixture whether or not `extra` is on, so it cannot
+  # tell a linted feature from a dropped one. This runs that step's own script (read out of
+  # rust.yml) on a scratch workspace whose feature does not compile: naming it must fail, also
+  # for a package that dev-depends on itself, where cargo drops `package/feature` in silence
+  # (ledger #4908).
+  wasm-features:
+    name: wasm features are compiled
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - name: the step compiles every named feature or fails
+        shell: bash
+        run: bash .github/scripts/wasm-features-test.sh
+
   # Every job rust.yml runs compiles a caller's lock, so its build scripts and proc macros
   # see whatever the job left lying around. The checkout's default is to leave the token
   # in .git/config; this refuses any checkout that does not say otherwise, and any grant
